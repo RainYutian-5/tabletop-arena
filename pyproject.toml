@@ -1,0 +1,25 @@
+[project]
+name = "tabletop-arena"
+version = "0.1.0"
+description = "A universal architecture for AI tabletop games: declarative game definitions, event-sourced engine with per-seat visibility projection, pluggable LLM agents, human coaching, and LLM adjudicators."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.6",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+api = ["fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["pytest>=8.0", "ruff>=0.3"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
