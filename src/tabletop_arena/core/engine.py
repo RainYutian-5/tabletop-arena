@@ -13,10 +13,11 @@ Adjudicator port, whose verdicts are still validated here before landing.
 from __future__ import annotations
 
 import random
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import BaseModel, Field
 
+from tabletop_arena.adjudicator.protocol import Adjudicator, Verdict
 from tabletop_arena.core.events import Event, EventLog, Visibility
 from tabletop_arena.core.projection import SeatView, project_for_seat
 from tabletop_arena.core.state import GameState, SeatState
@@ -36,14 +37,6 @@ class ActionVerdict(BaseModel):
     accepted: bool
     reason: str = ""
     events: list[Event] = Field(default_factory=list)
-
-
-class Adjudicator(Protocol):
-    """Port for free-discretion settlement (rules engine or LLM storyteller)."""
-
-    def settle(
-        self, definition: GameDefinition, state: GameState, proposal: ActionProposal, seat_id: int
-    ) -> list[Event]: ...
 
 
 class IllegalActionError(ValueError):
@@ -160,7 +153,11 @@ class GameEngine:
                 verdict = ActionVerdict(accepted=False, reason="action requires adjudicator but none configured")
                 self._record_rejection(seat_id, proposal, verdict.reason, meta)
                 return verdict
-            settled = self.adjudicator.settle(self.definition, self.state, proposal, seat_id)
+            adjudicator_verdict = self.adjudicator.adjudicate(
+                self.definition, self.state, proposal.action_id, seat_id, proposal.params
+            )
+            meta.update(adjudicator_verdict.meta)
+            settled = self._apply_verdict(seat_id, action, adjudicator_verdict, proposal)
             events.extend(self._validate_settlement(settled))
         else:
             events.extend(self._apply_effects(seat_id, action, proposal))
@@ -257,6 +254,38 @@ class GameEngine:
             )
         if not action.effects:
             events.append(Event(type=action.id, actor=seat_id, payload=dict(proposal.params)))
+        return events
+
+    def _apply_verdict(self, seat_id: int, action: ActionDef, verdict: Verdict, proposal: ActionProposal) -> list[Event]:
+        """Turn an adjudicator's Verdict into concrete events."""
+        events: list[Event] = []
+        if not verdict.effects:
+            events.append(Event(type=action.id, actor=seat_id, payload=dict(proposal.params)))
+            return events
+        for effect in verdict.effects:
+            effect_type = effect.get("type", action.id)
+            try:
+                target = int(str(effect.get("target", "$self")).lstrip("$"))
+            except (TypeError, ValueError):
+                target = seat_id
+            visibility = Visibility(**effect.get("visibility", {"scope": "public"}))
+            if effect_type == "kill" and isinstance(target, int):
+                if 0 <= target < len(self.state.seats):
+                    self.state.seat(target).alive = False
+            elif effect_type == "revive" and isinstance(target, int):
+                if 0 <= target < len(self.state.seats):
+                    self.state.seat(target).alive = True
+            elif effect_type == "tag" and isinstance(target, int):
+                if 0 <= target < len(self.state.seats):
+                    self.state.seat(target).tags.add(effect.get("tag", ""))
+            events.append(
+                Event(
+                    type=effect_type,
+                    actor=seat_id,
+                    payload={"action": action.id, "target": target, **effect, "params": proposal.params},
+                    visibility=visibility,
+                )
+            )
         return events
 
     def _validate_settlement(self, events: list[Event]) -> list[Event]:
